@@ -1,0 +1,20 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Python environment and generated files
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local notes contain credentials
+notes.txt
+
+# Archive of supplied project data
+1797841775583-dellivery_pack_v1.1.zip
+
+# Customer-like sample data: keep out of public repos
+1797841775583-dellivery_pack_v1.1/ndr_events.jsonl
+1797841775583-dellivery_pack_v1.1/sample_conversations.jsonl
