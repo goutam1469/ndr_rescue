@@ -4,15 +4,15 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-NDR_API_KEY = os.getenv("NDR_API_KEY")
+TMS_API_KEY = os.getenv("TMS_API_KEY")
 BASE_URL = "https://d2fx6o52qv8n2b.cloudfront.net"
 headers = {
-        "Authorization": f"Bearer {NDR_API_KEY}"
+        "Authorization": f"Bearer {TMS_API_KEY}"
     }
 
 def get_shipment(awb):
-    if not NDR_API_KEY:
-        raise RuntimeError("NDR_API_KEY is missing")
+    if not TMS_API_KEY:
+        raise RuntimeError("TMS_API_KEY is missing")
 
     if not awb or not isinstance(awb, str):
         raise ValueError("A valid AWB is required")
@@ -41,8 +41,8 @@ def get_open_ndrs(page=1, per_page=50):
 
 
 if __name__ == "__main__":
-    if not NDR_API_KEY:
-        raise RuntimeError("NDR_API_KEY is missing")
+    if not TMS_API_KEY:
+        raise RuntimeError("TMS_API_KEY is missing")
 
     ndr_page = get_open_ndrs()
 

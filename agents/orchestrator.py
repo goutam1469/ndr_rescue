@@ -18,7 +18,7 @@ load_dotenv()
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 client = genai.Client(api_key=GEMINI_API_KEY)
-MODEL = "gemini-3.8-flash"
+MODEL = "gemini-3.5-flash-lite"
 
 #----------Agent Decision structure----------
 class AgentDecision(BaseModel):
@@ -183,9 +183,13 @@ def post_hook(decision, conversation):
 
     if decision.intent == "opt_out":
         conversation["pending"] = None
+        conversation["date"] = None
+        conversation["slot"] = None
+
         action = "opt_out"
 
         payload = {
+            "id": str(uuid.uuid4()),
             "awb": conversation["awb"]
         }
 
