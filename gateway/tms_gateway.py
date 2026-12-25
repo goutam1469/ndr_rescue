@@ -1,4 +1,3 @@
-import os
 import time
 import random
 import uuid
@@ -231,7 +230,7 @@ class TMSGateway:
         return self._request(
             method = "POST",
             endpoint = f"/v1/shipments/{awb}/reattempt",
-            date = {
+            data = {
                 "date": date,
                 "slot": slot,
                 "note": note
@@ -244,7 +243,7 @@ class TMSGateway:
     def opt_out(
             self,
             awb,
-            idompotency_key = None
+            idempotency_key = None
     ):
         if not idempotency_key:
             idempotency_key = str(uuid.uuid4())
@@ -253,7 +252,7 @@ class TMSGateway:
             method = "POST",
             endpoint = f"/v1/shipments/{awb}/opt-out",
             data = {},
-            idompotency_key=idompotency_key
+            idompotency_key=idempotency_key
         )
 
     #--------Close connections-------

@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Delivery Support Chat</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #f1f5f9;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .chat-container {
+            width: 420px;
+            max-width: 95%;
+            height: 650px;
+            max-height: 90vh;
+            background: white;
+            border-radius: 16px;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.1);
+        }
+
+        .chat-header {
+            background: #2563eb;
+            color: white;
+            padding: 20px;
+        }
+
+        .chat-header h2 {
+            margin: 0 0 6px;
+            font-size: 20px;
+        }
+
+        .chat-header p {
+            margin: 0;
+            font-size: 13px;
+            opacity: 0.9;
+        }
+
+        .shipment-section {
+            padding: 12px;
+            border-bottom: 1px solid #e5e7eb;
+            display: flex;
+            gap: 8px;
+        }
+
+        input {
+            font: inherit;
+        }
+
+        #awb-input {
+            flex: 1;
+            min-width: 0;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+        }
+
+        button {
+            border: none;
+            border-radius: 8px;
+            background: #2563eb;
+            color: white;
+            padding: 10px 14px;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .chat-messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .message {
+            max-width: 80%;
+            padding: 12px 14px;
+            border-radius: 14px;
+            font-size: 14px;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+        }
+
+        .bot {
+            background: #e2e8f0;
+            color: #1e293b;
+            align-self: flex-start;
+        }
+
+        .user {
+            background: #2563eb;
+            color: white;
+            align-self: flex-end;
+        }
+
+        .chat-input {
+            border-top: 1px solid #e5e7eb;
+            padding: 12px;
+            display: flex;
+            gap: 8px;
+        }
+
+        #message-input {
+            flex: 1;
+            min-width: 0;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            outline: none;
+        }
+
+        #status {
+            font-size: 12px;
+            color: #64748b;
+            padding: 0 16px 8px;
+            min-height: 20px;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            body {
+                background: #0f172a;
+            }
+
+            .chat-container {
+                background: #1e293b;
+                color: #f8fafc;
+            }
+
+            .bot {
+                background: #334155;
+                color: #f8fafc;
+            }
+
+            input {
+                background: #0f172a;
+                color: white;
+                border-color: #475569 !important;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="chat-container">
+
+        <div class="chat-header">
+            <h2>Delivery Support</h2>
+            <p>AI-powered shipment assistance</p>
+        </div>
+
+        <div class="shipment-section">
+            <input
+                type="text"
+                id="awb-input"
+                placeholder="Enter shipment AWB"
+                aria-label="Shipment AWB"
+            >
+
+            <button id="start-btn" type="button">
+                Start
+            </button>
+        </div>
+
+        <div class="chat-messages" id="messages" role="log" aria-live="polite">
+            <div class="message bot">
+                Hello! Enter your shipment AWB to get started.
+            </div>
+        </div>
+
+        <div id="status" aria-live="polite"></div>
+
+        <form class="chat-input" id="chat-form">
+
+            <input
+                type="text"
+                id="message-input"
+                placeholder="Type a message..."
+                aria-label="Your message"
+                autocomplete="off"
+                disabled
+            >
+
+            <button type="submit" id="send-btn" disabled>
+                Send
+            </button>
+
+        </form>
+
+    </div>
+
+    <script>
+
+        const API_URL = "/api/chat";
+
+        const messages = document.getElementById("messages");
+        const input = document.getElementById("message-input");
+        const awbInput = document.getElementById("awb-input");
+        const statusText = document.getElementById("status");
+
+        const sendBtn = document.getElementById("send-btn");
+        const startBtn = document.getElementById("start-btn");
+        const chatForm = document.getElementById("chat-form");
+
+        let awb = null;
+        let conversationId = null;
+        let loading = false;
+
+
+        function addMessage(text, sender) {
+
+            const element = document.createElement("div");
+
+            element.className = "message " + sender;
+
+            // textContent prevents customer text being treated as HTML.
+            element.textContent = text;
+
+            messages.appendChild(element);
+
+            messages.scrollTop = messages.scrollHeight;
+        }
+
+
+        function setLoading(value) {
+
+            loading = value;
+
+            input.disabled = value || !awb;
+            sendBtn.disabled = value || !awb;
+            startBtn.disabled = value;
+
+            statusText.textContent = value
+                ? "Bot is responding..."
+                : "";
+        }
+
+
+        startBtn.addEventListener("click", () => {
+
+            const value = awbInput.value.trim();
+
+            if (!value) {
+                statusText.textContent = "Please enter a shipment AWB.";
+                return;
+            }
+
+            awb = value;
+            conversationId = null;
+
+            messages.replaceChildren();
+
+            addMessage(
+                "Hello! How can I help with your delivery?",
+                "bot"
+            );
+
+            statusText.textContent = "";
+
+            input.disabled = false;
+            sendBtn.disabled = false;
+
+            input.focus();
+        });
+
+
+        chatForm.addEventListener("submit", async (event) => {
+
+            event.preventDefault();
+
+            const message = input.value.trim();
+
+            if (!message || loading || !awb) {
+                return;
+            }
+
+            addMessage(message, "user");
+
+            input.value = "";
+
+            setLoading(true);
+
+            try {
+
+                const response = await fetch(API_URL, {
+
+                    method: "POST",
+
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+
+                    body: JSON.stringify({
+                        awb: awb,
+                        conversation_id: conversationId,
+                        message: message
+                    })
+
+                });
+
+                if (!response.ok) {
+                    throw new Error(
+                        "Server returned HTTP " + response.status
+                    );
+                }
+
+                const data = await response.json();
+
+                if (typeof data.reply !== "string") {
+                    throw new Error("Invalid response from server");
+                }
+
+                if (data.conversation_id) {
+                    conversationId = data.conversation_id;
+                }
+
+                addMessage(data.reply, "bot");
+
+            } catch (error) {
+
+                addMessage(
+                    "Sorry, I couldn't connect to the server. Please try again.",
+                    "bot"
+                );
+
+                console.error(error);
+
+            } finally {
+
+                setLoading(false);
+                input.focus();
+
+            }
+
+        });
+
+    </script>
+
+</body>
+</html>

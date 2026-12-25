@@ -3,3 +3,5 @@ python-dotenv
 pydantic
 google-genai
 tzdata
+fastapi
+uvicorn
