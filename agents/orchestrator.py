@@ -1,4 +1,5 @@
 import uuid
+import logging
 
 from .state import initialize_state
 from .hooks import (
@@ -10,6 +11,7 @@ from .hooks import (
 from .llm import ask_llm
 from .workflows import process_decision
 
+logger = logging.getLogger(__name__)
 
 def handle_message(conversation, message):
 
@@ -86,6 +88,7 @@ def handle_message(conversation, message):
 
         except Exception:
 
+            logger.exception("Orchestrator failed while processing message")
             result = {
                 "reply": (
                     "Sorry, I couldn't process that. "

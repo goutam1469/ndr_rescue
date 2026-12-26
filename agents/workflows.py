@@ -123,7 +123,7 @@ def process_decision(decision, conversation):
     # disabled until their validations and
     # TMS integrations are complete.
 
-    if action in {
+    if intent == "confirm" and action in {
         "address_update",
         "payment_change",
         "rto"
