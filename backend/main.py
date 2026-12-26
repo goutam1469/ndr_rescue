@@ -1,3 +1,4 @@
+import os
 from dotenv import load_dotenv
 
 from fastapi import FastAPI
@@ -12,6 +13,7 @@ load_dotenv(ROOT / ".env")
 
 from .chat import router as chat_router
 from .ops import router as ops_router
+from .eval import router as eval_router
 
 
 init_db()
@@ -21,6 +23,9 @@ app = FastAPI(title="Delivery Support")
 app.include_router(chat_router)
 app.include_router(ops_router)
 
+# Evaluation endpoints are disabled by default
+if os.getenv("ENABLE_EVAL", "false").lower() == "true":
+    app.include_router(eval_router)
 
 @app.get("/")
 def index():
