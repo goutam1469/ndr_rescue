@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0"
+    >
+
+    <title>Delivery Ops Console</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #f1f5f9;
+            color: #1e293b;
+        }
+
+        header {
+            background: #1e293b;
+            color: white;
+            padding: 20px 30px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+
+        header h1 {
+            margin: 0;
+            font-size: 22px;
+        }
+
+        button {
+            background: #2563eb;
+            color: white;
+            border: none;
+            padding: 10px 16px;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+
+        button:hover {
+            background: #1d4ed8;
+        }
+
+        button:focus-visible,
+        .conversation:focus-visible {
+            outline: 3px solid #93c5fd;
+            outline-offset: 2px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: auto;
+            padding: 24px;
+        }
+
+        .stats {
+            display: grid;
+            grid-template-columns:
+                repeat(4, minmax(0, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+
+        .card {
+            background: white;
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+        }
+
+        .card h3 {
+            font-size: 14px;
+            color: #64748b;
+            margin: 0 0 12px;
+        }
+
+        .card .number {
+            font-size: 30px;
+            font-weight: bold;
+        }
+
+        .dashboard {
+            display: grid;
+            grid-template-columns: 1fr 1.5fr;
+            gap: 20px;
+            margin-bottom: 24px;
+        }
+
+        .panel {
+            background: white;
+            border-radius: 12px;
+            padding: 20px;
+            min-width: 0;
+        }
+
+        .panel h2 {
+            margin-top: 0;
+            font-size: 18px;
+        }
+
+        .conversation-list {
+            max-height: 420px;
+            overflow-y: auto;
+        }
+
+        .conversation {
+            width: 100%;
+            display: block;
+            text-align: left;
+            background: #f8fafc;
+            color: #1e293b;
+            padding: 14px;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            margin-bottom: 10px;
+            cursor: pointer;
+        }
+
+        .conversation:hover,
+        .conversation.selected {
+            background: #dbeafe;
+        }
+
+        .conversation strong {
+            display: block;
+            overflow-wrap: anywhere;
+        }
+
+        .conversation small {
+            display: block;
+            margin-top: 5px;
+            color: #64748b;
+        }
+
+        .chat-history {
+            height: 420px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .message {
+            max-width: 80%;
+            padding: 12px;
+            border-radius: 12px;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+            white-space: pre-wrap;
+        }
+
+        .user {
+            background: #2563eb;
+            color: white;
+            align-self: flex-end;
+        }
+
+        .model {
+            background: #e2e8f0;
+            align-self: flex-start;
+        }
+
+        .outbox-table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        .table-scroll {
+            overflow-x: auto;
+        }
+
+        th, td {
+            padding: 14px;
+            text-align: left;
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        th {
+            background: #f8fafc;
+            font-size: 13px;
+        }
+
+        td {
+            font-size: 14px;
+        }
+
+        .badge {
+            padding: 5px 10px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: bold;
+            display: inline-block;
+        }
+
+        .done {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .pending, .processing {
+            background: #fef3c7;
+            color: #92400e;
+        }
+
+        .failed, .needs_reconciliation {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .active {
+            background: #dbeafe;
+            color: #1d4ed8;
+        }
+
+        .closed {
+            background: #e2e8f0;
+            color: #334155;
+        }
+
+        .empty {
+            color: #64748b;
+            font-size: 14px;
+        }
+
+        #notice {
+            margin: 0 0 14px;
+            color: #b91c1c;
+            min-height: 18px;
+        }
+
+        @media (max-width: 800px) {
+            .stats {
+                grid-template-columns: repeat(2, 1fr);
+            }
+
+            .dashboard {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 420px) {
+            header {
+                padding: 16px;
+            }
+
+            .container {
+                padding: 12px;
+            }
+
+            .stats {
+                gap: 8px;
+            }
+
+            .card {
+                padding: 14px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+<header>
+    <h1>Delivery Ops Console</h1>
+    <button id="refresh-btn" type="button">
+        Refresh
+    </button>
+</header>
+
+<div class="container">
+
+    <p id="notice" role="alert"></p>
+
+    <!-- Summary cards -->
+    <section class="stats">
+
+        <div class="card">
+            <h3>Total Conversations</h3>
+            <div class="number" id="total-conversations">0</div>
+        </div>
+
+        <div class="card">
+            <h3>Pending Actions</h3>
+            <div class="number" id="pending-actions">0</div>
+        </div>
+
+        <div class="card">
+            <h3>Completed Actions</h3>
+            <div class="number" id="completed-actions">0</div>
+        </div>
+
+        <div class="card">
+            <h3>Failed / Needs Review</h3>
+            <div class="number" id="failed-actions">0</div>
+        </div>
+
+    </section>
+
+    <!-- Conversations -->
+    <section class="dashboard">
+
+        <div class="panel">
+            <h2>Conversations</h2>
+
+            <div
+                id="conversation-list"
+                class="conversation-list"
+            ></div>
+        </div>
+
+        <div class="panel">
+            <h2>Chat History</h2>
+
+            <div
+                id="chat-history"
+                class="chat-history"
+            >
+                <p class="empty">
+                    Select a conversation to view messages.
+                </p>
+            </div>
+        </div>
+
+    </section>
+
+    <!-- Outbox -->
+    <section class="panel">
+
+        <h2>TMS Outbox</h2>
+
+        <div class="table-scroll">
+            <table class="outbox-table">
+
+                <thead>
+                    <tr>
+                        <th>Operation ID</th>
+                        <th>AWB</th>
+                        <th>Action</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+
+                <tbody id="outbox-body"></tbody>
+
+            </table>
+        </div>
+
+    </section>
+
+</div>
+
+<script>
+
+    const conversationList =
+        document.getElementById("conversation-list");
+
+    const chatHistory =
+        document.getElementById("chat-history");
+
+    const outboxBody =
+        document.getElementById("outbox-body");
+
+    const notice =
+        document.getElementById("notice");
+
+    let selectedConversationId = null;
+
+
+    // ----------------------------------
+    // API helper
+    // ----------------------------------
+
+    async function getData(url) {
+
+        const response = await fetch(url, {
+            cache: "no-store"
+        });
+
+        if (!response.ok) {
+            throw new Error(
+                `Request failed: HTTP ${response.status}`
+            );
+        }
+
+        return response.json();
+    }
+
+
+    // ----------------------------------
+    // Load summary
+    // ----------------------------------
+
+    async function loadStats() {
+
+        const stats = await getData("/api/ops/stats");
+
+        document.getElementById(
+            "total-conversations"
+        ).textContent = stats.total_conversations;
+
+        document.getElementById(
+            "pending-actions"
+        ).textContent = stats.pending_actions;
+
+        document.getElementById(
+            "completed-actions"
+        ).textContent = stats.completed_actions;
+
+        document.getElementById(
+            "failed-actions"
+        ).textContent = stats.failed_actions;
+    }
+
+
+    // ----------------------------------
+    // Load conversations
+    // ----------------------------------
+
+    async function loadConversations() {
+
+        const conversations = await getData(
+            "/api/ops/conversations"
+        );
+
+        conversationList.replaceChildren();
+
+        if (conversations.length === 0) {
+            conversationList.textContent =
+                "No conversations found.";
+            return;
+        }
+
+        conversations.forEach(conv => {
+
+            const item = document.createElement("button");
+
+            item.type = "button";
+            item.className = "conversation";
+
+            if (conv.id === selectedConversationId) {
+                item.classList.add("selected");
+            }
+
+            const title = document.createElement("strong");
+            title.textContent = conv.awb;
+
+            const info = document.createElement("small");
+            info.textContent =
+                `${conv.status} | ${conv.message_count} messages`;
+
+            item.append(title, info);
+
+            item.addEventListener("click", () => {
+                selectConversation(conv.id);
+            });
+
+            conversationList.appendChild(item);
+        });
+    }
+
+
+    // ----------------------------------
+    // Load chat history
+    // ----------------------------------
+
+    async function selectConversation(id) {
+
+        selectedConversationId = id;
+
+        const conversation = await getData(
+            `/api/ops/conversations/${encodeURIComponent(id)}`
+        );
+
+        chatHistory.replaceChildren();
+
+        const messages = conversation.messages || [];
+
+        if (messages.length === 0) {
+            chatHistory.textContent = "No messages found.";
+            return;
+        }
+
+        messages.forEach(msg => {
+
+            const bubble = document.createElement("div");
+
+            bubble.className =
+                "message " +
+                (msg.role === "user" ? "user" : "model");
+
+            bubble.textContent = msg.text || "";
+
+            chatHistory.appendChild(bubble);
+        });
+
+        chatHistory.scrollTop = chatHistory.scrollHeight;
+
+        await loadConversations();
+    }
+
+
+    // ----------------------------------
+    // Load Outbox
+    // ----------------------------------
+
+    async function loadOutbox() {
+
+        const actions = await getData("/api/ops/outbox");
+
+        outboxBody.replaceChildren();
+
+        if (actions.length === 0) {
+
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+
+            cell.colSpan = 4;
+            cell.textContent = "No Outbox actions found.";
+
+            row.appendChild(cell);
+            outboxBody.appendChild(row);
+
+            return;
+        }
+
+        actions.forEach(action => {
+
+            const row = document.createElement("tr");
+
+            const values = [
+                action.id,
+                action.awb || "-",
+                action.action
+            ];
+
+            values.forEach(value => {
+                const cell = document.createElement("td");
+                cell.textContent = value;
+                row.appendChild(cell);
+            });
+
+            const statusCell = document.createElement("td");
+            const badge = document.createElement("span");
+
+            badge.className = "badge " + action.status;
+            badge.textContent = action.status;
+
+            statusCell.appendChild(badge);
+            row.appendChild(statusCell);
+
+            outboxBody.appendChild(row);
+        });
+    }
+
+
+    // ----------------------------------
+    // Refresh dashboard
+    // ----------------------------------
+
+    async function refreshDashboard() {
+
+        notice.textContent = "";
+
+        try {
+
+            await Promise.all([
+                loadStats(),
+                loadConversations(),
+                loadOutbox()
+            ]);
+
+            if (selectedConversationId) {
+                await selectConversation(selectedConversationId);
+            }
+
+        } catch (error) {
+
+            notice.textContent =
+                "Could not load dashboard data.";
+
+            console.error(error);
+        }
+    }
+
+
+    document.getElementById(
+        "refresh-btn"
+    ).addEventListener("click", refreshDashboard);
+
+    refreshDashboard();
+
+</script>
+
+</body>
+</html>

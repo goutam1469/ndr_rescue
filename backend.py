@@ -95,6 +95,16 @@ def index():
         ROOT / "frontend" / "index.html"
     )
 
+# ==========================================
+# SERVE OPS CONSOLE
+# ==========================================
+
+@app.get("/ops")
+def ops_console():
+
+    return FileResponse(
+        ROOT / "ops" / "index.html"
+    )
 
 # ==========================================
 # CHAT ENDPOINT
@@ -353,7 +363,7 @@ def chat(body: ChatRequest):
                     )
                 )
             )
-
+            
             # Save conversation and Outbox together
             db.commit()
 
@@ -368,3 +378,149 @@ def chat(body: ChatRequest):
                 conversation_id=conv_id,
                 reply=reply
             )
+
+# ==========================================
+# OPS CONSOLE API
+# ==========================================
+
+@app.get("/api/ops/conversations")
+def get_conversations():
+
+    with open_db() as db:
+
+        rows = db.execute(
+            """
+            SELECT id, awb, state_json
+            FROM conversations
+            ORDER BY rowid DESC
+            """
+        ).fetchall()
+
+    conversations = []
+
+    for row in rows:
+
+        state = json.loads(row[2])
+
+        conversations.append({
+            "id": row[0],
+            "awb": row[1],
+            "status": (
+                "closed"
+                if state.get("closed")
+                else "active"
+            ),
+            "message_count": len(
+                state.get("messages", [])
+            )
+        })
+
+    return conversations
+
+#-----------Ops console API----------
+
+@app.get("/api/ops/conversations/{conversation_id}")
+def get_conversation(conversation_id: str):
+
+    with open_db() as db:
+
+        row = db.execute(
+            """
+            SELECT id, awb, state_json
+            FROM conversations
+            WHERE id = ?
+            """,
+            (conversation_id,)
+        ).fetchone()
+
+    if not row:
+        raise HTTPException(
+            status_code=404,
+            detail="Conversation not found"
+        )
+
+    state = json.loads(row[2])
+
+    return {
+        "id": row[0],
+        "awb": row[1],
+        "status": (
+            "closed"
+            if state.get("closed")
+            else "active"
+        ),
+        "messages": state.get("messages", [])
+    }
+
+
+@app.get("/api/ops/outbox")
+def get_outbox():
+
+    with open_db() as db:
+
+        rows = db.execute(
+            """
+            SELECT id, action, payload, status
+            FROM outbox
+            ORDER BY rowid DESC
+            """
+        ).fetchall()
+
+    actions = []
+
+    for row in rows:
+
+        payload = json.loads(row[2])
+
+        actions.append({
+            "id": row[0],
+            "action": row[1],
+            "awb": payload.get("awb"),
+            "status": row[3]
+        })
+
+    return actions
+
+
+@app.get("/api/ops/stats")
+def get_ops_stats():
+
+    with open_db() as db:
+
+        total_conversations = db.execute(
+            "SELECT COUNT(*) FROM conversations"
+        ).fetchone()[0]
+
+        pending_actions = db.execute(
+            """
+            SELECT COUNT(*)
+            FROM outbox
+            WHERE status = 'pending'
+            """
+        ).fetchone()[0]
+
+        completed_actions = db.execute(
+            """
+            SELECT COUNT(*)
+            FROM outbox
+            WHERE status = 'done'
+            """
+        ).fetchone()[0]
+
+        failed_actions = db.execute(
+            """
+            SELECT COUNT(*)
+            FROM outbox
+            WHERE status IN (
+                'failed',
+                'needs_reconciliation'
+            )
+            """
+        ).fetchone()[0]
+
+    return {
+        "total_conversations": total_conversations,
+        "pending_actions": pending_actions,
+        "completed_actions": completed_actions,
+        "failed_actions": failed_actions
+    }

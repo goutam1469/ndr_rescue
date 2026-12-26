@@ -252,7 +252,7 @@ class TMSGateway:
             method = "POST",
             endpoint = f"/v1/shipments/{awb}/opt-out",
             data = {},
-            idompotency_key=idempotency_key
+            idempotency_key=idempotency_key
         )
 
     #--------Close connections-------

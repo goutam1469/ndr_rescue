@@ -117,6 +117,7 @@ def process_one(gateway):
     row = claim_next()
 
     if row is None:
+        print("No pending actions found.")
         return False
 
     operation_id, action, raw_payload = row
@@ -239,6 +240,9 @@ def main():
         )
 
     gateway = TMSGateway(api_key=api_key)
+    print("Outbox worker started")
+    print("Database:", DB_PATH)
+    print("Checking for pending actions...")
 
     try:
 
