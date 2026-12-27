@@ -1,23 +1,12 @@
-"""
-Process pending TMS write intents from SQLite outbox.
-"""
-
-import argparse
 import json
 import os
-import sqlite3
 import time
-from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
 
 from gateway.tms_gateway import TMSGateway
-
-#----------Setup----------
-
-ROOT = Path(__file__).resolve().parents[1]
-DB_PATH = ROOT/"outbox.db"
+from backend.database import open_db
 
 load_dotenv()
 
@@ -25,47 +14,35 @@ load_dotenv()
 
 def claim_next():
 
-    #-----Atomically claim one pending action
-
-    with sqlite3.connect(DB_PATH, timeout = 15) as db:
-
-        db.execute("BEGIN IMMEDIATE")
+    # Atomically claim one pending action.
+    # SKIP LOCKED means two workers never take the same row.
+    with open_db() as db:
 
         row = db.execute(
             """
-                SELECT id, action, payload
-                FROM outbox
-                WHERE status = 'pending'
-                ORDER BY rowid
-                LIMIT 1
+            SELECT id, action, payload
+            FROM outbox
+            WHERE status = 'pending'
+            ORDER BY seq
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
             """
         ).fetchone()
 
         if row:
-
             db.execute(
-                """
-                    UPDATE outbox
-                    SET status = 'processing'
-                    WHERE id = ?
-                """,
+                "UPDATE outbox SET status = 'processing' WHERE id = ?",
                 (row[0],)
             )
 
         return row
 
-#----------Update action status
 
 def set_status(operation_id, status):
 
-    with sqlite3.connect(DB_PATH, timeout=15) as db:
-
+    with open_db() as db:
         db.execute(
-            """
-                UPDATE outbox
-                SET status = ?
-                WHERE id = ?
-            """,
+            "UPDATE outbox SET status = ? WHERE id = ?",
             (status, operation_id)
         )
 
@@ -183,7 +160,6 @@ def process_one(gateway):
     row = claim_next()
 
     if row is None:
-        print("No pending actions found.")
         return False
 
     operation_id, action, raw_payload = row
@@ -281,56 +257,31 @@ def process_one(gateway):
 
 #--------------Main worker---------
 
-def main():
-
-    parser = argparse.ArgumentParser()
-
-    parser.add_argument(
-        "--loop",
-        action="store_true",
-        help="Keep checking for new actions"
-    )
-
-    args = parser.parse_args()
+def run_loop():
 
     api_key = os.getenv("TMS_API_KEY")
 
     if not api_key:
-        raise RuntimeError(
-            "Set TMS_API_KEY in your .env file"
-        )
-
-    if not DB_PATH.exists():
-        raise FileNotFoundError(
-            f"Outbox database not found: {DB_PATH}"
-        )
+        print("TMS_API_KEY not set: outbox worker disabled")
+        return
 
     gateway = TMSGateway(api_key=api_key)
     print("Outbox worker started")
-    print("Database:", DB_PATH)
-    print("Checking for pending actions...")
 
-    try:
+    while True:
 
-        while True:
-
+        try:
             worked = process_one(gateway)
+        except Exception as exc:
+            print("Outbox worker error:", type(exc).__name__)
+            worked = False
 
-            if not worked:
+        if not worked:
+            time.sleep(2)
 
-                if not args.loop:
-                    break
 
-                time.sleep(2)
-
-    except KeyboardInterrupt:
-
-        print("Worker stopped")
-
-    finally:
-
-        gateway.close()
-
+def main():
+    run_loop()
 
 if __name__ == "__main__":
     main()

@@ -1,4 +1,7 @@
 import os
+import threading
+from contextlib import asynccontextmanager
+
 from dotenv import load_dotenv
 
 from fastapi import FastAPI
@@ -18,7 +21,24 @@ from .eval import router as eval_router
 
 init_db()
 
-app = FastAPI(title="Delivery Support")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    # Run the outbox and reminder workers inside the web app,
+    # because Render's free plan allows only one process.
+    if os.getenv("RUN_WORKERS", "true").lower() == "true":
+
+        from workers.outbox_worker import run_loop as outbox_loop
+        from workers.reminder_worker import main as reminder_loop
+
+        threading.Thread(target=outbox_loop, daemon=True).start()
+        threading.Thread(target=reminder_loop, daemon=True).start()
+
+    yield
+
+
+app = FastAPI(title="Delivery Support", lifespan=lifespan)
 
 app.include_router(chat_router)
 app.include_router(ops_router)
@@ -26,6 +46,7 @@ app.include_router(ops_router)
 # Evaluation endpoints are disabled by default
 if os.getenv("ENABLE_EVAL", "false").lower() == "true":
     app.include_router(eval_router)
+
 
 @app.get("/")
 def index():
@@ -41,3 +62,9 @@ def ops_page():
     return FileResponse(
         ROOT / "ops" / "index.html"
     )
+
+
+@app.get("/health")
+def health():
+
+    return {"status": "ok"}

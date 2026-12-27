@@ -1,15 +1,16 @@
 import json
-import sqlite3
+import os
 import threading
+from contextlib import contextmanager
 
 from datetime import datetime, timezone
 from pathlib import Path
 
+import psycopg
 from fastapi import HTTPException
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DB_PATH = ROOT / "outbox.db"
 
 chat_lock = threading.Lock()
 
@@ -18,8 +19,34 @@ def now_utc():
     return datetime.now(timezone.utc).isoformat()
 
 
+class _DB:
+    """Lets the existing code keep its '?' placeholders."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, params=()):
+        return self.conn.execute(sql.replace("?", "%s"), params)
+
+    def commit(self):
+        self.conn.commit()
+
+
+@contextmanager
 def open_db():
-    return sqlite3.connect(DB_PATH, timeout=15)
+    conn = psycopg.connect(
+        os.environ["DATABASE_URL"],
+        connect_timeout=10,
+        prepare_threshold=None   # required behind Neon's pooler
+    )
+    try:
+        yield _DB(conn)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -31,7 +58,8 @@ def init_db():
             CREATE TABLE IF NOT EXISTS conversations (
                 id TEXT PRIMARY KEY,
                 awb TEXT NOT NULL,
-                state_json TEXT NOT NULL
+                state_json TEXT NOT NULL,
+                seq BIGSERIAL
             )
             """
         )
@@ -42,11 +70,20 @@ def init_db():
                 id TEXT PRIMARY KEY,
                 action TEXT NOT NULL,
                 payload TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending'
+                status TEXT NOT NULL DEFAULT 'pending',
+                seq BIGSERIAL
             )
             """
         )
 
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eval_keys (
+                conversation_id TEXT PRIMARY KEY,
+                api_key TEXT NOT NULL
+            )
+            """
+        )
 
 def load_conversation(db, conversation_id):
 

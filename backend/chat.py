@@ -216,9 +216,10 @@ def chat(body: ChatRequest):
 
                 db.execute(
                     """
-                    INSERT OR IGNORE INTO outbox
+                    INSERT INTO outbox
                     (id, action, payload, status)
                     VALUES (?, ?, ?, 'pending')
+                    ON CONFLICT (id) DO NOTHING
                     """,
                     (
                         payload["id"],
@@ -240,6 +241,8 @@ def chat(body: ChatRequest):
             # ----------------------------------
             # Save conversation
             # ----------------------------------
+
+            conversation["last_activity_at"] = now_utc()
 
             db.execute(
                 """

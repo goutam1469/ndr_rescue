@@ -1,8 +1,9 @@
 import json
+import os
 
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 
 from .database import (
     chat_lock,
@@ -15,7 +16,62 @@ from .database import (
 from .models import OperatorMessage
 
 
-router = APIRouter(prefix="/api/ops")
+# ==========================================
+# OPTIONAL TOKEN PROTECTION
+# ==========================================
+# Active only when the OPS_TOKEN environment variable is set.
+# If you set it, the ops page must send it in an
+# "X-Ops-Token" header, otherwise the page will get 401 errors.
+
+def require_ops_token(x_ops_token: str = Header(default="")):
+
+    expected = os.getenv("OPS_TOKEN")
+
+    if expected and x_ops_token != expected:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+router = APIRouter(
+    prefix="/api/ops",
+    dependencies=[Depends(require_ops_token)]
+)
+
+
+RESCUE_ACTIONS = {"reattempt", "address_update", "payment_change"}
+RESOLVING_ACTIONS = RESCUE_ACTIONS | {"rto"}
+
+
+def _find_text(data, keys):
+    """Best-effort lookup of a field in the TMS data stored with a conversation."""
+
+    if isinstance(data, dict):
+
+        for key in keys:
+            value = data.get(key)
+            if isinstance(value, str) and value:
+                return value
+
+        for value in data.values():
+            found = _find_text(value, keys)
+            if found:
+                return found
+
+    elif isinstance(data, list):
+
+        for item in data:
+            found = _find_text(item, keys)
+            if found:
+                return found
+
+    return None
+
+
+def _reason(state):
+
+    return (
+        _find_text(state.get("ndr"), ("reason_code", "reason", "ndr_reason"))
+        or _find_text(state.get("shipment"), ("reason_code", "reason", "ndr_reason"))
+    )
 
 
 # ==========================================
@@ -31,7 +87,7 @@ def conversations():
             """
             SELECT id, awb, state_json
             FROM conversations
-            ORDER BY rowid DESC
+            ORDER BY seq DESC
             """
         ).fetchall()
 
@@ -49,6 +105,8 @@ def conversations():
                 if state.get("closed")
                 else "active"
             ),
+            "reason": _reason(state),
+            "resolution": state.get("resolution"),
             "human_takeover": state.get(
                 "human_takeover",
                 False
@@ -83,6 +141,8 @@ def conversation_detail(conversation_id: str):
             if state.get("closed")
             else "active"
         ),
+        "reason": _reason(state),
+        "resolution": state.get("resolution"),
         "human_takeover": state.get(
             "human_takeover",
             False
@@ -164,6 +224,8 @@ def operator_reply(
                 "timestamp": now_utc()
             })
 
+            state["last_activity_at"] = now_utc()
+
             save_conversation(
                 db,
                 conversation_id,
@@ -189,7 +251,7 @@ def outbox():
             """
             SELECT id, action, payload, status
             FROM outbox
-            ORDER BY rowid DESC
+            ORDER BY seq DESC
             """
         ).fetchall()
 
@@ -226,42 +288,32 @@ def stats():
             json.loads(row[0])
             for row in db.execute(
                 "SELECT state_json FROM conversations"
-            )
+            ).fetchall()
         ]
 
-        statuses = [
-            row[0]
-            for row in db.execute(
-                "SELECT status FROM outbox"
-            )
-        ]
+        outbox_rows = db.execute(
+            "SELECT id, status FROM outbox"
+        ).fetchall()
+
+    status_by_id = {row[0]: row[1] for row in outbox_rows}
+    statuses = list(status_by_id.values())
 
     contacted = sum(
         bool(state.get("messages"))
         for state in states
     )
 
-    confirmed_outcomes = {
-        "reattempt_confirmed",
-        "address_updated",
-        "prepaid_confirmed",
-        "rto_confirmed"
-    }
-
-    rescued_outcomes = {
-        "reattempt_confirmed",
-        "address_updated",
-        "prepaid_confirmed"
-    }
-
+    # Resolved = the TMS write really completed
+    # (the outbox row reached 'done').
     resolved = [
         state
         for state in states
-        if state.get("resolution") in confirmed_outcomes
+        if state.get("resolution_action") in RESOLVING_ACTIONS
+        and status_by_id.get(state.get("outbox_id")) == "done"
     ]
 
     rescued = sum(
-        state.get("resolution") in rescued_outcomes
+        state["resolution_action"] in RESCUE_ACTIONS
         for state in resolved
     )
 
@@ -285,6 +337,7 @@ def stats():
     return {
         "contacted": contacted,
         "resolved": len(resolved),
+        "rescued": rescued,
         "rescued_percentage": (
             round(rescued / contacted * 100, 1)
             if contacted else 0
@@ -293,7 +346,10 @@ def stats():
             round(sum(durations) / len(durations), 1)
             if durations else None
         ),
-        "pending_actions": statuses.count("pending"),
+        "pending_actions": (
+            statuses.count("pending")
+            + statuses.count("processing")
+        ),
         "completed_actions": statuses.count("done"),
         "failed_actions": sum(
             status in ("failed", "needs_reconciliation")

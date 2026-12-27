@@ -1,11 +1,10 @@
 import os
 import json
 import time
-import sqlite3
 
 from datetime import datetime, timezone, timedelta
 
-from backend.database import DB_PATH
+from backend.database import open_db, chat_lock
 
 
 REMINDER_AFTER_MINUTES = int(
@@ -76,7 +75,8 @@ def needs_reminder(conversation, now):
         return False
 
     last_activity = parse_timestamp(
-        conversation.get("last_customer_message_at")
+        conversation.get("last_activity_at")
+        or conversation.get("created_at")
     )
 
     if last_activity is None:
@@ -88,67 +88,47 @@ def needs_reminder(conversation, now):
         minutes=REMINDER_AFTER_MINUTES
     )
 
-
 def check_reminders():
 
     now = utc_now()
     reminders_sent = 0
 
-    with sqlite3.connect(
-        DB_PATH,
-        timeout=10
-    ) as conn:
+    # Same lock the chat endpoints use, so we never
+    # overwrite a conversation that is mid-update.
+    with chat_lock:
 
-        conn.execute("BEGIN IMMEDIATE")
+        with open_db() as db:
 
-        rows = conn.execute(
-            """
-            SELECT conversation_id, state_json
-            FROM conversations
-            """
-        ).fetchall()
+            rows = db.execute(
+                "SELECT id, state_json FROM conversations"
+            ).fetchall()
 
-        for conversation_id, state_json in rows:
+            for conversation_id, state_json in rows:
 
-            conversation = json.loads(state_json)
+                conversation = json.loads(state_json)
 
-            if not needs_reminder(conversation, now):
-                continue
+                if not needs_reminder(conversation, now):
+                    continue
 
-            # Record reminder in conversation history.
-            conversation.setdefault(
-                "messages", []
-            ).append({
-                "role": "reminder",
-                "content": REMINDER_TEXT
-            })
+                conversation.setdefault("messages", []).append({
+                    "role": "reminder",
+                    "content": REMINDER_TEXT
+                })
 
-            conversation["reminder_sent"] = True
-            conversation["reminder_sent_at"] = (
-                now.isoformat()
-            )
+                conversation["reminder_sent"] = True
+                conversation["reminder_sent_at"] = now.isoformat()
 
-            conn.execute(
-                """
-                UPDATE conversations
-                SET state_json = ?
-                WHERE conversation_id = ?
-                """,
-                (
-                    json.dumps(
-                        conversation,
-                        ensure_ascii=False
-                    ),
-                    conversation_id
+                db.execute(
+                    "UPDATE conversations SET state_json = ? WHERE id = ?",
+                    (
+                        json.dumps(conversation, ensure_ascii=False),
+                        conversation_id
+                    )
                 )
-            )
 
-            reminders_sent += 1
-
-        conn.commit()
+                reminders_sent += 1
 
     return reminders_sent
-
 
 def main():
 

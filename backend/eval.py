@@ -1,5 +1,5 @@
 import json
-import os
+import logging
 import uuid
 
 import requests
@@ -18,7 +18,17 @@ from .database import (
 )
 
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/eval")
+
+WRITE_ACTIONS = (
+    "reattempt",
+    "address_update",
+    "payment_change",
+    "rto",
+    "opt_out"
+)
 
 
 # ==========================================
@@ -32,17 +42,6 @@ class StartConversationRequest(BaseModel):
 
 class CustomerMessageRequest(BaseModel):
     text: str = Field(min_length=1)
-
-
-# ==========================================
-# EVALUATION CREDENTIALS
-# ==========================================
-
-# Local prototype only.
-# Keep credentials out of conversation state,
-# Gemini prompts, and the SQLite database.
-
-eval_keys = {}
 
 
 # ==========================================
@@ -91,12 +90,13 @@ def start_eval_conversation(
         "pending": None,
         "messages": [],
         "created_at": now_utc(),
+        "last_activity_at": now_utc(),
         "closed": False
     }
 
     # Initial message for the customer.
     # This will become failure-reason-specific
-    # when we complete the NDR flows.
+    # when the NDR flows are completed.
 
     initial_message = (
         "Hello! We couldn't complete your delivery. "
@@ -129,9 +129,18 @@ def start_eval_conversation(
                 )
             )
 
-            db.commit()
+            # The TMS key lives in the database, not in memory,
+            # so it survives restarts. It is never put in the
+            # conversation state or sent to the LLM.
+            db.execute(
+                """
+                INSERT INTO eval_keys (conversation_id, api_key)
+                VALUES (?, ?)
+                """,
+                (conversation_id, body.tms_api_key)
+            )
 
-        eval_keys[conversation_id] = body.tms_api_key
+            db.commit()
 
     return {
         "conversation_id": conversation_id,
@@ -153,15 +162,20 @@ def eval_customer_message(
 
     with chat_lock:
 
-        api_key = eval_keys.get(conversation_id)
-
-        if not api_key:
-            raise HTTPException(
-                status_code=404,
-                detail="Evaluation conversation not found"
-            )
-
         with open_db() as db:
+
+            key_row = db.execute(
+                "SELECT api_key FROM eval_keys WHERE conversation_id = ?",
+                (conversation_id,)
+            ).fetchone()
+
+            if not key_row:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Evaluation conversation not found"
+                )
+
+            api_key = key_row[0]
 
             row = db.execute(
                 """
@@ -180,6 +194,18 @@ def eval_customer_message(
 
             conversation = json.loads(row[0])
 
+            # ----------------------------------
+            # Opted out: never message again
+            # ----------------------------------
+
+            if conversation.get("opted_out"):
+
+                return {"messages": []}
+
+            # ----------------------------------
+            # Closed conversation
+            # ----------------------------------
+
             if conversation.get("closed"):
 
                 return {
@@ -194,13 +220,63 @@ def eval_customer_message(
                 }
 
             # ----------------------------------
-            # Ask the Gemini orchestrator
+            # Human takeover: the agent stays out
             # ----------------------------------
 
-            result = handle_message(
-                conversation,
-                body.text
-            )
+            if conversation.get("human_takeover"):
+
+                conversation.setdefault("messages", []).append({
+                    "role": "user",
+                    "text": body.text,
+                    "timestamp": now_utc()
+                })
+
+                conversation["last_activity_at"] = now_utc()
+
+                db.execute(
+                    "UPDATE conversations SET state_json = ? WHERE id = ?",
+                    (
+                        json.dumps(conversation, ensure_ascii=False),
+                        conversation_id
+                    )
+                )
+
+                db.commit()
+
+                return {
+                    "messages": [
+                        {
+                            "text": (
+                                "Your message has been sent "
+                                "to our support team."
+                            )
+                        }
+                    ]
+                }
+
+            # ----------------------------------
+            # Ask the orchestrator
+            # ----------------------------------
+
+            try:
+
+                result = handle_message(
+                    conversation,
+                    body.text
+                )
+
+            except Exception:
+
+                logger.exception("Orchestrator failed")
+
+                result = {
+                    "reply": (
+                        "Sorry, I couldn't process that. "
+                        "Please try again."
+                    ),
+                    "action": "none",
+                    "payload": None
+                }
 
             action = result.get("action", "none")
 
@@ -215,13 +291,7 @@ def eval_customer_message(
             # Execute TMS write-back
             # ----------------------------------
 
-            if action in (
-                "reattempt",
-                "address_update",
-                "payment_change",
-                "rto",
-                "opt_out"
-            ):
+            if action in WRITE_ACTIONS:
 
                 if (
                     not isinstance(payload, dict)
@@ -233,14 +303,20 @@ def eval_customer_message(
                         detail="Invalid write-back payload"
                     )
 
-                # Persist the write intent before
-                # sending anything to the TMS.
+                # STOP is permanent, whatever happens at the TMS.
+                if action == "opt_out":
+                    conversation["opted_out"] = True
+
+                # Persist the write intent before sending anything
+                # to the TMS. Status 'processing' keeps the
+                # background worker from sending the same row.
 
                 db.execute(
                     """
-                    INSERT OR IGNORE INTO outbox
+                    INSERT INTO outbox
                     (id, action, payload, status)
-                    VALUES (?, ?, ?, 'pending')
+                    VALUES (?, ?, ?, 'processing')
+                    ON CONFLICT (id) DO NOTHING
                     """,
                     (
                         payload["id"],
@@ -262,10 +338,70 @@ def eval_customer_message(
                         payload=payload
                     )
 
-                except requests.RequestException:
+                except ValueError:
 
-                    # The TMS may have completed the
-                    # write even if the response was lost.
+                    # Invalid data, for example a pincode
+                    # that is not serviceable. Nothing was
+                    # written, so the conversation stays open.
+
+                    db.execute(
+                        "UPDATE outbox SET status = 'failed' WHERE id = ?",
+                        (payload["id"],)
+                    )
+
+                    reply = (
+                        "We couldn't apply that change. "
+                        "Please check the details and try again."
+                    )
+
+                except requests.HTTPError as exc:
+
+                    code = (
+                        exc.response.status_code
+                        if exc.response is not None
+                        else None
+                    )
+
+                    if (
+                        code is not None
+                        and 400 <= code < 500
+                        and code != 429
+                    ):
+
+                        # The TMS refused the request.
+                        db.execute(
+                            "UPDATE outbox SET status = 'failed' WHERE id = ?",
+                            (payload["id"],)
+                        )
+
+                        reply = (
+                            "We couldn't apply that change. "
+                            "Please check the details and try again."
+                        )
+
+                    else:
+
+                        # Outcome unknown: the TMS may have applied
+                        # the write even though the reply was lost.
+                        db.execute(
+                            """
+                            UPDATE outbox
+                            SET status = 'needs_reconciliation'
+                            WHERE id = ?
+                            """,
+                            (payload["id"],)
+                        )
+
+                        conversation["closed"] = True
+                        conversation["needs_human"] = True
+
+                        reply = (
+                            "Your request was received, "
+                            "but we couldn't verify its status. "
+                            "Our team will confirm it shortly."
+                        )
+
+                except requests.RequestException:
 
                     db.execute(
                         """
@@ -276,21 +412,29 @@ def eval_customer_message(
                         (payload["id"],)
                     )
 
+                    conversation["closed"] = True
+                    conversation["needs_human"] = True
+
                     reply = (
                         "Your request was received, "
-                        "but we couldn't verify its status."
+                        "but we couldn't verify its status. "
+                        "Our team will confirm it shortly."
                     )
 
                 else:
 
                     db.execute(
-                        """
-                        UPDATE outbox
-                        SET status = 'done'
-                        WHERE id = ?
-                        """,
+                        "UPDATE outbox SET status = 'done' WHERE id = ?",
                         (payload["id"],)
                     )
+
+                    conversation["closed"] = True
+                    conversation["resolved_at"] = now_utc()
+                    conversation["resolution"] = f"{action}_confirmed"
+
+                    # Read by the ops metrics.
+                    conversation["resolution_action"] = action
+                    conversation["outbox_id"] = payload["id"]
 
                     reply = (
                         "Your request has been "
@@ -300,11 +444,11 @@ def eval_customer_message(
                 finally:
                     gateway.close()
 
-                conversation["closed"] = True
-
             # ----------------------------------
             # Save updated conversation
             # ----------------------------------
+
+            conversation["last_activity_at"] = now_utc()
 
             db.execute(
                 """
