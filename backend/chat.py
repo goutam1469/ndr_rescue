@@ -4,6 +4,7 @@ import uuid
 
 import requests
 
+from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 
 from gateway.tms_gateway import TMSGateway
@@ -166,7 +167,10 @@ def chat(body: ChatRequest):
             else:
 
                 try:
-
+                    # Track the latest customer activity.
+                    conversation["last_customer_message_at"] = (
+                    datetime.now(timezone.utc).isoformat()
+                    )
                     result = handle_message(
                         conversation,
                         body.message
@@ -190,7 +194,13 @@ def chat(body: ChatRequest):
 
             action = result.get("action", "none")
 
-            if action in ("reattempt", "opt_out"):
+            if action in (
+                "reattempt",
+                "address_update",
+                "payment_change",
+                "rto",
+                "opt_out"
+            ):
 
                 payload = result.get("payload")
 
@@ -220,11 +230,7 @@ def chat(body: ChatRequest):
                 conversation["closed"] = True
                 conversation["resolved_at"] = now_utc()
 
-                conversation["resolution"] = (
-                    "reattempt_requested"
-                    if action == "reattempt"
-                    else "opt_out_requested"
-                )
+                conversation["resolution"] = f"{action}_requested"
 
                 reply = (
                     "Your request has been "
@@ -286,7 +292,7 @@ def chat_messages(conversation_id: str):
         "messages": [
             msg
             for msg in state.get("messages", [])
-            if msg.get("role") in ("model", "operator")
+            if msg.get("role") in ("model", "operator", "reminder")
         ],
         "human_takeover": state.get(
             "human_takeover",

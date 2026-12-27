@@ -99,6 +99,72 @@ def execute_action(gateway, operation_id, action, payload):
             idempotency_key = operation_id
         )
 
+    #--------Address update
+
+    if action == "address_update":
+
+        address = {
+            "line1": payload.get("line1"),
+            "landmark": payload.get("landmark"),
+            "city": payload.get("city"),
+            "pincode": payload.get("pincode")
+        }
+
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in address.values()
+        ):
+            raise ValueError("Incomplete address")
+
+        # Check serviceability before writing
+        serviceability = gateway.check_pincode(
+            address["pincode"]
+        )
+
+        if (
+            not isinstance(serviceability, dict)
+            or serviceability.get("serviceable") is not True
+        ):
+            raise ValueError(
+                "Pincode is not confirmed serviceable"
+            )
+
+        return gateway.update_address(
+            awb=awb,
+            line1=address["line1"],
+            landmark=address["landmark"],
+            city=address["city"],
+            pincode=address["pincode"],
+            idempotency_key=operation_id
+        )
+
+    #------Payment change
+
+    if action == "payment_change":
+
+        if payload.get("mode") != "prepaid":
+            raise ValueError("Invalid payment mode")
+
+        return gateway.change_payment_mode(
+            awb=awb,
+            idempotency_key=operation_id
+        )
+
+    #------RTO
+
+    if action == "rto":
+
+        reason = payload.get("reason")
+
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Missing RTO reason")
+
+        return gateway.request_rto(
+            awb=awb,
+            reason=reason,
+            idempotency_key=operation_id
+        )
+
     #-------Opt out
 
     if action == "opt_out":

@@ -255,6 +255,73 @@ class TMSGateway:
             idempotency_key=idempotency_key
         )
 
+    # ==========================================
+    # ADDRESS UPDATE
+    # ==========================================
+
+    def update_address(
+        self,
+        awb,
+        line1,
+        landmark,
+        city,
+        pincode,
+        idempotency_key
+    ):
+
+        return self._request(
+            method="POST",
+            endpoint=f"/v1/shipments/{awb}/address",
+            data={
+                "line1": line1,
+                "landmark": landmark,
+                "city": city,
+                "pincode": pincode
+            },
+            idempotency_key=idempotency_key
+        )
+
+
+    # ==========================================
+    # PAYMENT MODE CHANGE
+    # ==========================================
+
+    def change_payment_mode(
+        self,
+        awb,
+        idempotency_key
+    ):
+
+        return self._request(
+            method="POST",
+            endpoint=f"/v1/shipments/{awb}/payment-mode",
+            data={
+                "mode": "prepaid"
+            },
+            idempotency_key=idempotency_key
+        )
+
+
+    # ==========================================
+    # RETURN TO ORIGIN
+    # ==========================================
+
+    def request_rto(
+        self,
+        awb,
+        reason,
+        idempotency_key
+    ):
+
+        return self._request(
+            method="POST",
+            endpoint=f"/v1/shipments/{awb}/rto",
+            data={
+                "reason": reason
+            },
+            idempotency_key=idempotency_key
+        )
+
     #--------Close connections-------
 
     def close(self):

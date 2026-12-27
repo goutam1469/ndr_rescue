@@ -228,6 +228,12 @@
         let conversationId = null;
         let loading = false;
 
+        // Track reminders already displayed.
+        let displayedReminderCount = 0;
+
+        // Prevent overlapping polling requests.
+        let checkingReminders = false;
+
 
         function addMessage(text, sender) {
 
@@ -258,6 +264,10 @@
         }
 
 
+        // ==========================================
+        // START CONVERSATION
+        // ==========================================
+
         startBtn.addEventListener("click", () => {
 
             const value = awbInput.value.trim();
@@ -269,6 +279,9 @@
 
             awb = value;
             conversationId = null;
+
+            // Reset reminder tracking.
+            displayedReminderCount = 0;
 
             messages.replaceChildren();
 
@@ -285,6 +298,10 @@
             input.focus();
         });
 
+
+        // ==========================================
+        // SEND CUSTOMER MESSAGE
+        // ==========================================
 
         chatForm.addEventListener("submit", async (event) => {
 
@@ -317,7 +334,6 @@
                         conversation_id: conversationId,
                         message: message
                     })
-
                 });
 
                 if (!response.ok) {
@@ -351,10 +367,87 @@
 
                 setLoading(false);
                 input.focus();
+            }
+        });
 
+
+        // ==========================================
+        // REMINDER POLLING
+        // ==========================================
+
+        async function checkReminders() {
+
+            // Don't poll before a conversation exists
+            // or while the bot is processing a message.
+            if (!conversationId || loading || checkingReminders) {
+                return;
             }
 
-        });
+            checkingReminders = true;
+
+            const requestedId = conversationId;
+
+            try {
+
+                const response = await fetch(
+                    `${API_URL}/${encodeURIComponent(requestedId)}/messages`
+                );
+
+                if (!response.ok) {
+                    return;
+                }
+
+                const data = await response.json();
+
+                // Expected backend response:
+                // { messages: [{ role, content }, ...] }
+                const allMessages = data.messages || [];
+
+                // Extract reminders only.
+                const reminders = allMessages.filter(
+                    message => message.role === "reminder"
+                );
+
+                // Ignore results from an older conversation.
+                if (conversationId !== requestedId) {
+                    return;
+                }
+
+                // Display only reminders not previously shown.
+                const newReminders = reminders.slice(
+                    displayedReminderCount
+                );
+
+                for (const reminder of newReminders) {
+
+                    if (typeof reminder.content === "string") {
+
+                        addMessage(
+                            reminder.content,
+                            "bot"
+                        );
+                    }
+                }
+
+                // Update the displayed reminder count.
+                displayedReminderCount = reminders.length;
+
+            } catch (error) {
+
+                console.error(
+                    "Reminder polling error:",
+                    error
+                );
+
+            } finally {
+
+                checkingReminders = false;
+            }
+        }
+
+
+        // Check for reminders every 5 seconds.
+        setInterval(checkReminders, 5000);
 
     </script>
 

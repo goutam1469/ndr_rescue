@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from agents.orchestrator import handle_message
 from gateway.tms_gateway import TMSGateway
+from workers.outbox_worker import execute_action
 
 from .database import (
     chat_lock,
@@ -214,7 +215,13 @@ def eval_customer_message(
             # Execute TMS write-back
             # ----------------------------------
 
-            if action in ("reattempt", "opt_out"):
+            if action in (
+                "reattempt",
+                "address_update",
+                "payment_change",
+                "rto",
+                "opt_out"
+            ):
 
                 if (
                     not isinstance(payload, dict)
@@ -248,21 +255,12 @@ def eval_customer_message(
 
                 try:
 
-                    if action == "reattempt":
-
-                        gateway.reattempt_delivery(
-                            awb=payload["awb"],
-                            date=payload["date"],
-                            slot=payload["slot"],
-                            idempotency_key=payload["id"]
-                        )
-
-                    elif action == "opt_out":
-
-                        gateway.opt_out(
-                            awb=payload["awb"],
-                            idempotency_key=payload["id"]
-                        )
+                    execute_action(
+                        gateway=gateway,
+                        operation_id=payload["id"],
+                        action=action,
+                        payload=payload
+                    )
 
                 except requests.RequestException:
 

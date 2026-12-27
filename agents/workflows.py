@@ -1,4 +1,5 @@
 import uuid
+import re
 
 from .state import (
     merge_details,
@@ -17,6 +18,47 @@ WORKFLOW_ACTIONS = {
     "rto": "rto"
 }
 
+def validate_action_data(action, data):
+
+    if action == "reattempt":
+        return validate_schedule(
+            data.get("date"),
+            data.get("slot")
+        )
+
+    if action == "address_update":
+
+        required = [
+            "line1",
+            "landmark",
+            "city",
+            "pincode"
+        ]
+
+        if not all(
+            isinstance(data.get(field), str)
+            and data[field].strip()
+            for field in required
+        ):
+            return False
+
+        return bool(
+            re.fullmatch(
+                r"[1-9]\d{5}",
+                data["pincode"]
+            )
+        )
+
+    if action == "payment_change":
+        return data.get("mode") == "prepaid"
+
+    if action == "rto":
+        return bool(
+            isinstance(data.get("reason"), str)
+            and data["reason"].strip()
+        )
+
+    return False
 
 def process_decision(decision, conversation):
 
