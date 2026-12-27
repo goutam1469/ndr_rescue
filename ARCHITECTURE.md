@@ -29,18 +29,16 @@ A Non-Delivery Report (NDR) represents a failed delivery attempt. The system aim
 ### 2.1 System context
 
 ```mermaid
-flowchart TD
-    CUSTOMER[Customer Chat] --> API[FastAPI]
-    OPS[Operations Console] --> API
-    EVAL[Evaluation Client] --> API
-    API --> AGENT[Conversation Orchestrator]
-    AGENT --> GEMINI[Gemini API]
-    API --> SQLITE[(SQLite)]
-    SQLITE --> OUTBOX[Outbox Worker]
-    SQLITE --> REMINDER[Reminder Worker]
-    OUTBOX --> GATEWAY[TMS Gateway]
-    API --> GATEWAY
-    GATEWAY --> TMS[Mock TMS]
+graph TD;
+  A[Customer Chat] --> B[FastAPI];
+  C[Ops Console] --> B;
+  B --> D[Conversation Agent];
+  D --> E[Gemini];
+  B --> F[SQLite];
+  F --> G[Outbox Worker];
+  F --> H[Reminder Worker];
+  G --> I[TMS Gateway];
+  I --> J[Mock TMS];
 ```
 
 **Key boundary:** The model proposes intent and extracts details. Deterministic Python code validates and authorizes write intents. The worker performs external side effects. The customer sees an acknowledgment of receipt, not a fabricated success.
@@ -60,40 +58,33 @@ flowchart TD
 ### 2.3 Deployment view
 
 ```mermaid
-flowchart LR
-    BROWSER[Browser] --> FASTAPI[FastAPI Process]
-    FASTAPI --> DB[(SQLite File)]
-    OUTBOX[Outbox Worker Process] --> DB
-    REMINDER[Reminder Worker Process] --> DB
-    FASTAPI --> GEMINI[Gemini API]
-    OUTBOX --> TMS[Mock TMS API]
+graph LR;
+  A[Browser] --> B[FastAPI];
+  B --> C[SQLite];
+  D[Outbox Worker] --> C;
+  E[Reminder Worker] --> C;
+  B --> F[Gemini];
+  D --> G[Mock TMS];
 ```
 
 This is a development deployment, **not** a recommended horizontally scaled production topology. SQLite is a shared local persistence point; multiple processes must coordinate updates and avoid stale overwrites.
 
 ### Diagram viewing notes
 
-The diagrams use simple Mermaid syntax intended for GitHub Markdown rendering. If your editor does not support Mermaid, open this file in GitHub's **Preview** view. The numbered flows below also explain each diagram in plain text, so the architecture remains readable without diagram support.
+The diagrams deliberately use only basic Mermaid `graph` nodes and arrows to avoid sequence-diagram parser incompatibilities. If your editor does not support Mermaid, open this file in GitHub's **Preview** view. The numbered flows below also explain each diagram in plain text, so the architecture remains readable without diagram support.
 
 ## 3. End-to-end data flows
 
 ### 3.1 Customer conversation and write-intent creation
 
 ```mermaid
-sequenceDiagram
-    participant UI as Customer UI
-    participant API as Chat API
-    participant DB as SQLite
-    participant AG as Agent
-    participant AI as Gemini
-    UI->>API: Submit message
-    API->>DB: Load conversation
-    API->>AG: Process message and state
-    AG->>AI: Structured intent request
-    AI-->>AG: Decision and fields
-    AG-->>API: Reply and optional action
-    API->>DB: Save state and enqueue action
-    API-->>UI: Reply and conversation ID
+graph TD;
+  A[Customer message] --> B[Load state];
+  B --> C[Gemini decision];
+  C --> D[Workflow validation];
+  D --> E[Save state];
+  E --> F[Reply to customer];
+  D --> G[Queue approved action];
 ```
 
 **Flow in plain language:** Customer submits a message; the API loads state; the orchestrator asks Gemini for structured interpretation; Python workflows collect fields or validate confirmation; the API saves the resulting state and queues any approved write.
@@ -103,27 +94,12 @@ sequenceDiagram
 ### 3.2 Outbox to TMS write-back
 
 ```mermaid
-sequenceDiagram
-    participant API as Chat API
-    participant DB as Outbox
-    participant W as Worker
-    participant GW as Gateway
-    participant TMS as Mock TMS
-    API->>DB: Enqueue confirmed action
-    W->>DB: Claim operation
-    DB-->>W: Operation and stable ID
-    W->>GW: Validate and execute
-    GW->>TMS: POST with idempotency key
-    alt Confirmed success
-        TMS-->>GW: Success
-        W->>DB: Mark done
-    else Permanent rejection
-        TMS-->>GW: Rejection
-        W->>DB: Mark failed
-    else Unknown outcome
-        GW-->>W: Timeout
-        W->>DB: Mark needs reconciliation
-    end
+graph TD;
+  A[Confirmed request] --> B[SQLite Outbox];
+  B --> C[Worker claims operation];
+  C --> D[TMS Gateway];
+  D --> E[Mock TMS];
+  E --> F[Record outcome];
 ```
 
 **Flow in plain language:** The chat API enqueues an operation, the worker claims it, the gateway sends a TMS request, and the worker records success, rejection, or uncertainty.
@@ -133,19 +109,13 @@ sequenceDiagram
 ### 3.3 Reminder flow
 
 ```mermaid
-sequenceDiagram
-    participant UI as Customer UI
-    participant API as Chat API
-    participant DB as SQLite
-    participant W as Reminder Worker
-    UI->>API: Customer message
-    API->>DB: Save activity timestamp
-    API-->>UI: Agent reply
-    W->>DB: Check idle conversations
-    W->>DB: Append one reminder if eligible
-    UI->>API: Poll conversation messages
-    API->>DB: Read messages
-    API-->>UI: Reminder message
+graph TD;
+  A[Customer message] --> B[Save activity time];
+  B --> C[Agent reply];
+  C --> D[Reminder worker checks inactivity];
+  D --> E[Store one reminder];
+  E --> F[Browser polls messages];
+  F --> G[Display reminder];
 ```
 
 **Flow in plain language:** The worker checks open, idle conversations and appends one reminder. The browser polls the messages endpoint and displays the reminder.
@@ -209,19 +179,15 @@ The sample date and time are **illustrative**, not live data. State field names 
 ### 4.3 State machine
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Open
-    Open --> Collecting: Intent detected
-    Collecting --> Collecting: More details or correction
-    Collecting --> Confirming: Proposal complete
-    Confirming --> Collecting: Rejected or corrected
-    Confirming --> Queued: Explicit valid confirmation
-    Queued --> Processing: Worker claims
-    Processing --> Completed: Success
-    Processing --> Failed: Rejected
-    Processing --> Reconciliation: Unknown outcome
-    Open --> OptedOut: STOP
-    Collecting --> HumanTakeover: Escalation
+graph TD;
+  A[Open] --> B[Collecting];
+  B --> C[Awaiting confirmation];
+  C --> B;
+  C --> D[Queued];
+  D --> E[Processing];
+  E --> F[Completed];
+  E --> G[Failed];
+  E --> H[Needs reconciliation];
 ```
 
 **Invariants:**
