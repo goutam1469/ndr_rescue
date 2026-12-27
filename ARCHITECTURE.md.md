@@ -29,21 +29,18 @@ A Non-Delivery Report (NDR) represents a failed delivery attempt. The system aim
 ### 2.1 System context
 
 ```mermaid
-flowchart TB
-  U[Customer] --> UI[Customer web chat]
-  OP[Operations user] --> OPS[Ops console]
-  EV[Evaluator] --> EVAL[Evaluation API]
-  UI --> API[FastAPI backend]
-  OPS --> API
-  EVAL --> API
-  API --> AG[Single Gemini conversation agent]
-  AG <--> GEM[Gemini API]
-  API <--> DB[(SQLite)]
-  DB --> OW[Outbox worker]
-  DB <--> RW[Reminder worker]
-  OW --> GW[TMS Gateway]
-  API --> GW
-  GW <--> TMS[Mock TMS API]
+flowchart TD
+    CUSTOMER[Customer Chat] --> API[FastAPI]
+    OPS[Operations Console] --> API
+    EVAL[Evaluation Client] --> API
+    API --> AGENT[Conversation Orchestrator]
+    AGENT --> GEMINI[Gemini API]
+    API --> SQLITE[(SQLite)]
+    SQLITE --> OUTBOX[Outbox Worker]
+    SQLITE --> REMINDER[Reminder Worker]
+    OUTBOX --> GATEWAY[TMS Gateway]
+    API --> GATEWAY
+    GATEWAY --> TMS[Mock TMS]
 ```
 
 **Key boundary:** The model proposes intent and extracts details. Deterministic Python code validates and authorizes write intents. The worker performs external side effects. The customer sees an acknowledgment of receipt, not a fabricated success.
@@ -64,23 +61,19 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-  subgraph LocalHost[Local development machine]
-    B[Browser / index.html]
-    F[Uvicorn + FastAPI process]
-    D[(SQLite file)]
-    W1[Outbox worker process]
-    W2[Reminder worker process]
-    B <--> F
-    F <--> D
-    W1 <--> D
-    W2 <--> D
-  end
-  F --> L[Gemini service]
-  F --> T[Mock TMS]
-  W1 --> T
+    BROWSER[Browser] --> FASTAPI[FastAPI Process]
+    FASTAPI --> DB[(SQLite File)]
+    OUTBOX[Outbox Worker Process] --> DB
+    REMINDER[Reminder Worker Process] --> DB
+    FASTAPI --> GEMINI[Gemini API]
+    OUTBOX --> TMS[Mock TMS API]
 ```
 
 This is a development deployment, **not** a recommended horizontally scaled production topology. SQLite is a shared local persistence point; multiple processes must coordinate updates and avoid stale overwrites.
+
+### Diagram viewing notes
+
+The diagrams use simple Mermaid syntax intended for GitHub Markdown rendering. If your editor does not support Mermaid, open this file in GitHub's **Preview** view. The numbered flows below also explain each diagram in plain text, so the architecture remains readable without diagram support.
 
 ## 3. End-to-end data flows
 
@@ -88,31 +81,22 @@ This is a development deployment, **not** a recommended horizontally scaled prod
 
 ```mermaid
 sequenceDiagram
-  autonumber
-  participant C as Customer UI
-  participant API as Chat API
-  participant DB as SQLite
-  participant OR as Orchestrator
-  participant L as Gemini
-  participant WF as Workflows
-  C->>API: POST /api/chat {awb, conversation_id, message}
-  API->>DB: Load/create conversation
-  API->>OR: handle_message(state, message)
-  OR->>OR: STOP/PII pre-hooks and safe context
-  OR->>L: Structured decision request
-  L-->>OR: intent, fields, reply
-  OR->>WF: process_decision(decision, state)
-  alt Missing details
-    WF-->>OR: ask follow-up; no action
-  else Complete proposal
-    WF-->>OR: confirmation prompt; pending proposal
-  else Explicit confirmation and valid proposal
-    WF-->>OR: action + operation payload
-  end
-  OR-->>API: reply, action, payload
-  API->>DB: Save state; enqueue action when applicable
-  API-->>C: Reply + conversation_id
+    participant UI as Customer UI
+    participant API as Chat API
+    participant DB as SQLite
+    participant AG as Agent
+    participant AI as Gemini
+    UI->>API: Submit message
+    API->>DB: Load conversation
+    API->>AG: Process message and state
+    AG->>AI: Structured intent request
+    AI-->>AG: Decision and fields
+    AG-->>API: Reply and optional action
+    API->>DB: Save state and enqueue action
+    API-->>UI: Reply and conversation ID
 ```
+
+**Flow in plain language:** Customer submits a message; the API loads state; the orchestrator asks Gemini for structured interpretation; Python workflows collect fields or validate confirmation; the API saves the resulting state and queues any approved write.
 
 **Data ownership:** Conversation state owns current workflow and proposal. Outbox owns the durable external operation. A customer-visible reply is not evidence of external completion.
 
@@ -120,34 +104,29 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  autonumber
-  participant API as Chat API
-  participant DB as SQLite Outbox
-  participant W as Outbox worker
-  participant GW as TMS Gateway
-  participant T as Mock TMS
-  API->>DB: INSERT operation (pending, UUID)
-  W->>DB: Atomically claim pending operation
-  DB-->>W: operation ID, action, payload
-  W->>W: Validate payload and action
-  opt Address update
-    W->>GW: Check pincode serviceability
-    GW->>T: GET /v1/pincodes/{pincode}
-    T-->>GW: Serviceability response
-  end
-  W->>GW: Execute action with stable idempotency key
-  GW->>T: POST shipment write endpoint
-  alt Confirmed success
-    T-->>GW: Success response
-    W->>DB: Mark done
-  else Definite validation rejection
-    T-->>GW: Rejection
-    W->>DB: Mark failed; record safe reason
-  else Timeout / response lost
-    GW--xW: Outcome unknown
-    W->>DB: Mark needs_reconciliation
-  end
+    participant API as Chat API
+    participant DB as Outbox
+    participant W as Worker
+    participant GW as Gateway
+    participant TMS as Mock TMS
+    API->>DB: Enqueue confirmed action
+    W->>DB: Claim operation
+    DB-->>W: Operation and stable ID
+    W->>GW: Validate and execute
+    GW->>TMS: POST with idempotency key
+    alt Confirmed success
+        TMS-->>GW: Success
+        W->>DB: Mark done
+    else Permanent rejection
+        TMS-->>GW: Rejection
+        W->>DB: Mark failed
+    else Unknown outcome
+        GW-->>W: Timeout
+        W->>DB: Mark needs reconciliation
+    end
 ```
+
+**Flow in plain language:** The chat API enqueues an operation, the worker claims it, the gateway sends a TMS request, and the worker records success, rejection, or uncertainty.
 
 **Critical invariant:** Retries of one logical operation reuse the **same operation ID/idempotency key**. A timeout does not prove the TMS failed to apply the write.
 
@@ -155,26 +134,21 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  participant C as Customer UI
-  participant API as Chat API
-  participant DB as SQLite
-  participant R as Reminder worker
-  C->>API: Send customer message
-  API->>DB: Persist last_customer_message_at
-  API-->>C: Bot question
-  loop Every 30 seconds
-    R->>DB: Scan conversations in write transaction
-    alt Eligible: idle >= threshold, open, last role model, not reminded
-      R->>DB: Append role=reminder; reminder_sent=true
-    end
-  end
-  loop Every 5 seconds
-    C->>API: GET /api/chat/{id}/messages
-    API->>DB: Read conversation history
-    API-->>C: Messages
-    C->>C: Show previously unseen reminders
-  end
+    participant UI as Customer UI
+    participant API as Chat API
+    participant DB as SQLite
+    participant W as Reminder Worker
+    UI->>API: Customer message
+    API->>DB: Save activity timestamp
+    API-->>UI: Agent reply
+    W->>DB: Check idle conversations
+    W->>DB: Append one reminder if eligible
+    UI->>API: Poll conversation messages
+    API->>DB: Read messages
+    API-->>UI: Reminder message
 ```
+
+**Flow in plain language:** The worker checks open, idle conversations and appends one reminder. The browser polls the messages endpoint and displays the reminder.
 
 The reminder is currently **persisted and surfaced in the web chat**, not sent through a WhatsApp provider. It is one reminder per conversation because `reminder_sent` is a conversation-level boolean.
 
@@ -236,20 +210,18 @@ The sample date and time are **illustrative**, not live data. State field names 
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Open
-  Open --> Collecting: Intent recognized
-  Collecting --> Collecting: Partial fields / correction
-  Collecting --> AwaitingConfirmation: Required fields complete
-  AwaitingConfirmation --> Collecting: Correction / rejection
-  AwaitingConfirmation --> Queued: Explicit confirm + valid proposal
-  Queued --> Processing: Worker claims operation
-  Processing --> Completed: TMS confirms success
-  Processing --> Failed: Definite rejection
-  Processing --> NeedsReconciliation: Unknown write outcome
-  Open --> OptedOut: STOP
-  Collecting --> OptedOut: STOP
-  Open --> HumanTakeover: Escalation
-  Collecting --> HumanTakeover: Escalation
+    [*] --> Open
+    Open --> Collecting: Intent detected
+    Collecting --> Collecting: More details or correction
+    Collecting --> Confirming: Proposal complete
+    Confirming --> Collecting: Rejected or corrected
+    Confirming --> Queued: Explicit valid confirmation
+    Queued --> Processing: Worker claims
+    Processing --> Completed: Success
+    Processing --> Failed: Rejected
+    Processing --> Reconciliation: Unknown outcome
+    Open --> OptedOut: STOP
+    Collecting --> HumanTakeover: Escalation
 ```
 
 **Invariants:**
